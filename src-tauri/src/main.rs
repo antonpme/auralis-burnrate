@@ -8,15 +8,18 @@ use credentials::Credentials;
 use std::sync::Mutex;
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
 };
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
     usage: Mutex<Option<UsageResponse>>,
     tier: Mutex<String>,
     tray_metric: Mutex<String>, // "weekly", "session", "sonnet"
+    notified_thresholds: Mutex<std::collections::HashSet<String>>, // track which alerts fired
 }
 
 #[tauri::command]
@@ -200,21 +203,72 @@ fn update_tray(app: &tauri::AppHandle, usage: &Option<UsageResponse>, state: &Ap
     }
 }
 
+fn check_thresholds(app: &tauri::AppHandle, usage: &Option<UsageResponse>, state: &AppState) {
+    let thresholds = [50, 75, 90];
+    let metrics = [
+        ("session", "Session (5h)"),
+        ("weekly", "Weekly"),
+        ("sonnet", "Sonnet"),
+    ];
+
+    let mut notified = state.notified_thresholds.lock().unwrap();
+
+    for (metric_id, metric_name) in &metrics {
+        let pct = get_metric_pct(usage, metric_id);
+        for &threshold in &thresholds {
+            let key = format!("{}-{}", metric_id, threshold);
+            if pct >= threshold as f64 && !notified.contains(&key) {
+                notified.insert(key);
+                let level = match threshold {
+                    90 => "CRITICAL",
+                    75 => "HIGH",
+                    _ => "WARNING",
+                };
+                let _ = app.notification()
+                    .builder()
+                    .title(&format!("Burnrate: {} {}%", metric_name, pct.round() as u32))
+                    .body(&format!("{}: {} usage at {}%", level, metric_name, pct.round() as u32))
+                    .show();
+            }
+        }
+        // Reset notifications when usage drops (after reset)
+        if pct < 50.0 {
+            for &threshold in &thresholds {
+                notified.remove(&format!("{}-{}", metric_id, threshold));
+            }
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
         ))
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             usage: Mutex::new(None),
             tier: Mutex::new("...".to_string()),
             tray_metric: Mutex::new("weekly".to_string()),
+            notified_thresholds: Mutex::new(std::collections::HashSet::new()),
         })
         .invoke_handler(tauri::generate_handler![get_usage, refresh_usage, set_tray_metric])
         .setup(|app| {
+            // Check current autostart state
+            let autostart_mgr = app.autolaunch();
+            let is_autostart = autostart_mgr.is_enabled().unwrap_or(false);
+
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "autostart",
+                "Start with Windows",
+                true,
+                is_autostart,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, "quit", "Quit Burnrate", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quit])?;
+            let menu = Menu::with_items(app, &[&autostart_item, &quit])?;
 
             let icon_pixels = create_pct_icon(0.0);
             let icon = Image::new_owned(icon_pixels, 16, 16);
@@ -227,6 +281,14 @@ fn main() {
                 .on_menu_event(|app, event| {
                     if event.id == "quit" {
                         app.exit(0);
+                    } else if event.id == "autostart" {
+                        let mgr = app.autolaunch();
+                        let currently_enabled = mgr.is_enabled().unwrap_or(false);
+                        if currently_enabled {
+                            let _ = mgr.disable();
+                        } else {
+                            let _ = mgr.enable();
+                        }
                     }
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -300,9 +362,11 @@ fn main() {
                     let tier = creds.tier_display();
                     if let Ok(usage) = api::fetch_usage(&creds.claude_ai_oauth.access_token).await {
                         let state = app_handle.state::<AppState>();
-                        *state.usage.lock().unwrap() = Some(usage.clone());
+                        let usage_ref = Some(usage.clone());
+                        *state.usage.lock().unwrap() = Some(usage);
                         *state.tier.lock().unwrap() = tier;
-                        update_tray(&app_handle, &Some(usage), &state);
+                        update_tray(&app_handle, &usage_ref, &state);
+                        check_thresholds(&app_handle, &usage_ref, &state);
                     }
                 }
             });
@@ -318,9 +382,11 @@ fn main() {
                             api::fetch_usage(&creds.claude_ai_oauth.access_token).await
                         {
                             let state = app_handle.state::<AppState>();
-                            *state.usage.lock().unwrap() = Some(usage.clone());
+                            let usage_ref = Some(usage.clone());
+                            *state.usage.lock().unwrap() = Some(usage);
                             *state.tier.lock().unwrap() = tier;
-                            update_tray(&app_handle, &Some(usage), &state);
+                            update_tray(&app_handle, &usage_ref, &state);
+                            check_thresholds(&app_handle, &usage_ref, &state);
 
                             if let Some(window) = app_handle.get_webview_window("pulse") {
                                 let _ = window.emit("usage-updated", ());
@@ -334,9 +400,25 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error building app")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                // Only prevent exit when triggered by window close (code None),
+                // allow explicit exit (from Quit menu, code Some)
+                if code.is_none() {
+                    api.prevent_exit();
+                }
             }
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                label,
+                ..
+            } => {
+                // Hide window instead of closing
+                api.prevent_close();
+                if let Some(window) = app.get_webview_window(&label) {
+                    let _ = window.hide();
+                }
+            }
+            _ => {}
         });
 }

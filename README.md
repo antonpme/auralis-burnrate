@@ -16,6 +16,8 @@ Cyberpunk system tray monitor for your Claude AI subscription usage. Built with 
 - **Extra usage** spending display
 - **Configurable tray metric** - choose what the tray icon shows (5H / Week / Sonnet)
 - **Auto-refresh** every 5 minutes
+- **Desktop notifications** at 50%, 75%, and 90% usage thresholds
+- **Autostart** option via right-click tray menu
 - **Cyberpunk UI** - dark theme (#1C1C1C), neon green accents, sharp edges, Consolas font
 - **Minimal footprint** - Rust backend, ~5MB RAM
 
@@ -79,17 +81,8 @@ Right-click the tray icon to quit.
 
 ## Roadmap
 
-### v1.x
-- [ ] Autostart with Windows
 - [ ] Configurable refresh interval
-- [ ] Desktop notifications at threshold levels
 - [ ] macOS / Linux support
-
-### v2.0 (Companion mode)
-- [ ] Context window monitoring for active Claude Code sessions
-- [ ] Session selector (list running CLI sessions)
-- [ ] Trigger `/compact` from tray
-- [ ] Permission request forwarding (pop-up notifications from CLI)
 
 ## Contributing
 
