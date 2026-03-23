@@ -7,6 +7,8 @@ Cyberpunk system tray monitor for your Claude AI subscription usage. Built with 
 ![Tauri](https://img.shields.io/badge/tauri-v2-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
+![Burnrate Screenshot](screenshot.png)
+
 ## Features
 
 - **System tray icon** with live usage percentage (color-coded with glow effect)
@@ -77,11 +79,17 @@ Right-click the tray icon to quit.
 
 ## Roadmap
 
-- [ ] macOS / Linux support
+### v1.x
+- [ ] Autostart with Windows
 - [ ] Configurable refresh interval
 - [ ] Desktop notifications at threshold levels
+- [ ] macOS / Linux support
+
+### v2.0 (Companion mode)
 - [ ] Context window monitoring for active Claude Code sessions
-- [ ] Autostart with Windows
+- [ ] Session selector (list running CLI sessions)
+- [ ] Trigger `/compact` from tray
+- [ ] Permission request forwarding (pop-up notifications from CLI)
 
 ## Contributing
 
